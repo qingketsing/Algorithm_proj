@@ -112,50 +112,72 @@ def solve_all_strategies(
 ) -> list[StrategyResult]:
     k = len(key_node_ids)
     order_indices = list(range(1, k))
-
     INF = float('inf')
 
-    # Strategy 1: min completion time
-    best_s1 = (INF, INF, None, None)
-    # Strategy 2: min total wait
-    best_s2 = (INF, INF, None, None)
-    # Strategy 3: priority first — track best feasible and best infeasible separately
     priority_order_idx = next(i for i, o in enumerate(orders) if o.is_priority) + 1
     priority_deadline = next(o.deadline for o in orders if o.is_priority)
+
+    # === Pass 1: fast scan to find T_min and W_min ===
+    T_min = INF
+    W_min = INF
+    for perm in itertools.permutations(order_indices):
+        arrival = 0.0
+        total_wait = 0.0
+        prev = 0
+        for oi in perm:
+            arrival += shortest_time[prev][oi]
+            total_wait += arrival
+            prev = oi
+        if arrival < T_min:
+            T_min = arrival
+        if total_wait < W_min:
+            W_min = total_wait
+
+    # === Pass 2: full evaluation of all 4 strategies ===
+    best_s1 = (INF, INF, None, None)    # (completion, wait, perm, arrivals_list)
+    best_s2 = (INF, INF, None, None)
     best_s3_feasible = (INF, INF, None, None)
     best_s3_infeasible = (INF, INF, None, None)
+    best_s4 = (INF, None, None, None, None)  # (score, completion, wait, perm, arrivals_list)
 
     for perm in itertools.permutations(order_indices):
-        arrivals, completion, total_wait = _evaluate_permutation(perm, shortest_time)
+        # Inline evaluation — no function call, no extra list creation in hot path
+        arrival = 0.0
+        prev = 0
+        arrivals_list = [0.0] * len(order_indices)
+        total_wait = 0.0
+        for idx, oi in enumerate(perm):
+            arrival += shortest_time[prev][oi]
+            arrivals_list[idx] = arrival
+            total_wait += arrival
+            prev = oi
+        completion = arrival
 
+        # Strategy 1
         if completion < best_s1[0]:
-            best_s1 = (completion, total_wait, perm, arrivals)
+            best_s1 = (completion, total_wait, perm, arrivals_list)
 
+        # Strategy 2
         if total_wait < best_s2[1]:
-            best_s2 = (completion, total_wait, perm, arrivals)
+            best_s2 = (completion, total_wait, perm, arrivals_list)
 
+        # Strategy 3
         p_idx = perm.index(priority_order_idx)
-        arrival_p = arrivals[p_idx]
+        arrival_p = arrivals_list[p_idx]
         if arrival_p <= priority_deadline:
             if completion < best_s3_feasible[0]:
-                best_s3_feasible = (completion, total_wait, perm, arrivals)
+                best_s3_feasible = (completion, total_wait, perm, arrivals_list)
         else:
             violation = arrival_p - priority_deadline
             if violation < best_s3_infeasible[0]:
-                best_s3_infeasible = (violation, completion, perm, arrivals)
+                best_s3_infeasible = (violation, completion, perm, arrivals_list)
 
-    T_min = best_s1[0]
-    W_min = best_s2[1]
-
-    # Strategy 4: balanced
-    best_s4 = (INF, None, None, None, None)
-    for perm in itertools.permutations(order_indices):
-        arrivals, completion, total_wait = _evaluate_permutation(perm, shortest_time)
+        # Strategy 4: balanced
         score = 0.5 * (completion / T_min) + 0.5 * (total_wait / W_min)
         if score < best_s4[0]:
-            best_s4 = (score, completion, total_wait, perm, arrivals)
+            best_s4 = (score, completion, total_wait, perm, arrivals_list)
 
-    # Pick strategy 3 result: prefer feasible, fallback to least-violation infeasible
+    # Pick strategy 3 result
     if best_s3_feasible[2] is not None:
         s3_perm, s3_arr, s3_comp, s3_wait, s3_met = (
             best_s3_feasible[2], best_s3_feasible[3],
